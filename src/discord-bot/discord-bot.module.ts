@@ -9,6 +9,7 @@ import { QueueManagerService } from './queue/queue-manager.service';
 import { DiscordPlaybackService } from './audio/discord-playback.service';
 import { DiscordGuildService } from './persistence/discord-guild.service';
 import { DiscordOAuthService } from './oauth/discord-oauth.service';
+import { NowPlayingCacheService } from './overlay/now-playing-cache.service';
 import { GuildAccessGuard } from './guards/guild-access.guard';
 import { CommandRegistryService } from './commands/command-registry.service';
 import { PlayCommand } from './commands/play.command';
@@ -43,6 +44,7 @@ export class DiscordBotModule {
       providers: [
         DiscordGuildService,
         DiscordOAuthService,
+        NowPlayingCacheService,
         GuildAccessGuard,
         QueueManagerService,
         LavalinkService,
@@ -70,6 +72,7 @@ export class DiscordBotModule {
       exports: [
         DiscordGuildService,
         DiscordOAuthService,
+        NowPlayingCacheService,
         GuildAccessGuard,
         QueueManagerService,
         LavalinkService,

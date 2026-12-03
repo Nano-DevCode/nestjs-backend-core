@@ -1,7 +1,9 @@
 import {
   Controller,
+  Delete,
   Get,
   Param,
+  Post,
   Query,
   Req,
   UseGuards,
@@ -10,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import * as crypto from 'node:crypto';
+import { Throttle } from '@nestjs/throttler';
 import {
   ApiTags,
   ApiOperation,
@@ -21,12 +24,13 @@ import {
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { Public } from '../../auth/decorators/auth.decorator';
 import { GuildAccessGuard } from '../guards/guild-access.guard';
-import { DiscordPlaybackService } from '../audio/discord-playback.service';
+import { QueueManagerService } from '../queue/queue-manager.service';
+import { LavalinkService } from '../audio/lavalink.service';
 import { DiscordGuildService } from '../persistence/discord-guild.service';
 import {
-  createReadOnlyOverlayToken,
-  verifyReadOnlyOverlayToken,
-} from '../overlay/overlay-token.util';
+  NowPlayingCacheService,
+  type NowPlayingPayload,
+} from '../overlay/now-playing-cache.service';
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -36,27 +40,36 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
-export interface NowPlayingResponseDto {
-  guildId: string;
-  isPlaying: boolean;
-  isPaused: boolean;
-  title: string | null;
-  artist: string | null;
-  duration: number;
-  elapsed: number;
-  thumbnail: string | null;
-  requester: string | null;
-  uri: string | null;
-  sourceName: string | null;
-}
-
 @ApiTags('Now Playing & OBS Overlay')
 @Controller('now-playing')
 export class NowPlayingController {
   constructor(
-    private readonly playbackService: DiscordPlaybackService,
+    private readonly queueManager: QueueManagerService,
+    private readonly lavalinkService: LavalinkService,
     private readonly guildService: DiscordGuildService,
+    private readonly nowPlayingCache: NowPlayingCacheService,
   ) {}
+
+  private buildOverlayLinks(guildId: string, overlayToken: string) {
+    const firstFrontendOrigin = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map((u) => u.trim())
+      .find(Boolean);
+    const frontendBase = (
+      firstFrontendOrigin ||
+      process.env.APP_URL ||
+      'https://sistema.nano-service.com'
+    ).replace(/\/$/, '');
+
+    return {
+      guildId,
+      scope: 'now-playing:read',
+      revocable: true,
+      overlayToken,
+      overlayUrl: `${frontendBase}/overlay/now-playing/${encodeURIComponent(guildId)}?token=${encodeURIComponent(overlayToken)}&transparent=true`,
+      apiUrl: `${frontendBase}/api/now-playing/${encodeURIComponent(guildId)}?token=${encodeURIComponent(overlayToken)}`,
+    };
+  }
 
   private extractVerifiedJwtUser(
     req: AuthenticatedRequest,
@@ -117,69 +130,96 @@ export class NowPlayingController {
 
   @Get(':guildId/overlay-token')
   @UseGuards(JwtAuthGuard, GuildAccessGuard)
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @ApiBearerAuth('bearer-jwt')
   @ApiOperation({
     summary:
-      'Genera un token firmado de SOLO LECTURA para incrustar el widget Now Playing en OBS Studio sin exponer el JWT',
+      'Obtiene (o crea) el token/API Key de SOLO LECTURA revocable para OBS Studio sin exponer cookies ni JWT',
   })
   @ApiParam({ name: 'guildId', description: 'ID del servidor de Discord' })
   @ApiResponse({
     status: 200,
-    description: 'Token de solo lectura y URL lista para OBS Browser Source',
+    description: 'Token revocable de solo lectura y URL lista para OBS Studio',
   })
-  getOverlayToken(@Param('guildId') guildId: string) {
-    const overlayToken = createReadOnlyOverlayToken(guildId);
-    const firstFrontendOrigin = (process.env.FRONTEND_URL || '')
-      .split(',')
-      .map((u) => u.trim())
-      .find(Boolean);
-    const frontendBase = (
-      firstFrontendOrigin ||
-      process.env.APP_URL ||
-      'https://sistema.nano-service.com'
-    ).replace(/\/$/, '');
+  async getOverlayToken(@Param('guildId') guildId: string) {
+    const overlayToken =
+      await this.nowPlayingCache.getOrCreateOverlayToken(guildId);
+    return this.buildOverlayLinks(guildId, overlayToken);
+  }
 
+  @Post(':guildId/overlay-token/rotate')
+  @UseGuards(JwtAuthGuard, GuildAccessGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiBearerAuth('bearer-jwt')
+  @ApiOperation({
+    summary:
+      'Rota el token de overlay de solo lectura, revocando inmediatamente cualquier URL previa de OBS',
+  })
+  @ApiParam({ name: 'guildId', description: 'ID del servidor de Discord' })
+  @ApiResponse({
+    status: 201,
+    description: 'Nuevo token generado; el anterior ha sido revocado en Redis',
+  })
+  async rotateOverlayToken(@Param('guildId') guildId: string) {
+    const newToken = await this.nowPlayingCache.rotateOverlayToken(guildId);
+    return this.buildOverlayLinks(guildId, newToken);
+  }
+
+  @Delete(':guildId/overlay-token')
+  @UseGuards(JwtAuthGuard, GuildAccessGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiBearerAuth('bearer-jwt')
+  @ApiOperation({
+    summary:
+      'Revoca completamente el token de overlay de solo lectura de un servidor',
+  })
+  @ApiParam({ name: 'guildId', description: 'ID del servidor de Discord' })
+  async revokeOverlayToken(@Param('guildId') guildId: string) {
+    await this.nowPlayingCache.revokeOverlayToken(guildId);
     return {
       guildId,
-      scope: 'now-playing:read',
-      overlayToken,
-      overlayUrl: `${frontendBase}/overlay/now-playing/${encodeURIComponent(guildId)}?token=${encodeURIComponent(overlayToken)}`,
-      apiUrl: `${frontendBase}/api/now-playing/${encodeURIComponent(guildId)}?token=${encodeURIComponent(overlayToken)}`,
+      revoked: true,
+      message: 'Token de overlay revocado exitosamente en Redis.',
     };
   }
 
   @Get(':guildId')
   @Public()
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   @ApiOperation({
     summary:
-      'Consulta la canción en reproducción actual del servidor (acepta JWT de sesión o token de solo lectura para OBS)',
+      'Consulta la canción en reproducción actual desde caché Redis (acepta JWT o token revocable de solo lectura)',
   })
   @ApiParam({ name: 'guildId', description: 'ID del servidor de Discord' })
   @ApiQuery({
     name: 'token',
     required: false,
     description:
-      'Token firmado de solo lectura generado por /overlay-token (opcional si se envía JWT)',
+      'Token revocable de solo lectura generado por /overlay-token (opcional si se envía JWT)',
   })
   @ApiResponse({
     status: 200,
-    description: 'Estado limpio de la canción en reproducción',
+    description:
+      'Estado enriquecido de la canción actual (con startedAt, guildName, voiceChannel, source, queueLength y upNext)',
   })
   async getNowPlaying(
     @Param('guildId') guildId: string,
     @Query('token') queryToken: string | undefined,
     @Req() req: AuthenticatedRequest,
-  ): Promise<NowPlayingResponseDto> {
+  ): Promise<NowPlayingPayload> {
     const headerOverlayToken = req.headers?.['x-overlay-token'];
     const overlayToken =
       queryToken ||
       (typeof headerOverlayToken === 'string' ? headerOverlayToken : undefined);
 
-    // 1. Verificar si llega un token de solo lectura válido para este guildId exacto
-    const verifiedOverlay = verifyReadOnlyOverlayToken(overlayToken, guildId);
+    // 1. Verificar si llega un token revocable de solo lectura válido para este guildId exacto
+    const isValidOverlay = await this.nowPlayingCache.verifyOverlayToken(
+      guildId,
+      overlayToken,
+    );
 
-    if (!verifiedOverlay) {
-      // 2. Caso contrario, exigir JWT válido + verificación de pertenencia al servidor (multi-usuario)
+    if (!isValidOverlay) {
+      // 2. Caso contrario, exigir JWT válido + verificación de pertenencia multi-usuario
       const jwtUser = this.extractVerifiedJwtUser(req);
       if (!jwtUser) {
         throw new UnauthorizedException(
@@ -199,40 +239,17 @@ export class NowPlayingController {
       }
     }
 
-    const queue = this.playbackService.getQueuePayload(guildId);
-    const track = queue.currentTrack;
-
-    if (!track) {
-      return {
-        guildId,
-        isPlaying: false,
-        isPaused: false,
-        title: null,
-        artist: null,
-        duration: 0,
-        elapsed: 0,
-        thumbnail: null,
-        requester: null,
-        uri: null,
-        sourceName: null,
-      };
+    // 3. Leer directamente de caché Redis para no saturar el bot / Lavalink
+    const cached = await this.nowPlayingCache.getCachedState(guildId);
+    if (cached) {
+      return cached;
     }
 
-    const duration = track.info.length || 0;
-    const elapsed = Math.min(queue.position || 0, duration || queue.position || 0);
+    // 4. Cache miss: construir una vez desde memoria del bot y calentar Redis
+    const queue = this.queueManager.getQueue(guildId);
+    const player = this.lavalinkService.getPlayer(guildId);
+    const position = player?.position ?? queue?.lastPlaybackPosition ?? 0;
 
-    return {
-      guildId,
-      isPlaying: !queue.isPaused,
-      isPaused: Boolean(queue.isPaused),
-      title: track.info.title || 'Sin título',
-      artist: track.info.author || 'Desconocido',
-      duration,
-      elapsed,
-      thumbnail: track.info.artworkUrl || null,
-      requester: track.requester?.username || null,
-      uri: track.info.uri || null,
-      sourceName: track.info.sourceName || null,
-    };
+    return this.nowPlayingCache.syncGuildState(guildId, queue, position);
   }
 }

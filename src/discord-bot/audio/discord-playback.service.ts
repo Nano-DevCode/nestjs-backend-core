@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   type OnModuleInit,
   type OnModuleDestroy,
 } from '@nestjs/common';
@@ -14,6 +15,7 @@ import { LavalinkService } from './lavalink.service';
 import { QueueManagerService } from '../queue/queue-manager.service';
 import type { AudioTrack } from '../queue/guild-queue.model';
 import { DiscordBotWsGateway } from '../gateway/discord-bot-ws.gateway';
+import { NowPlayingCacheService } from '../overlay/now-playing-cache.service';
 import { loadDiscordBotConfig } from '../config/discord-bot.config';
 
 @Injectable()
@@ -27,7 +29,25 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
     private readonly lavalinkService: LavalinkService,
     private readonly queueManager: QueueManagerService,
     private readonly wsGateway: DiscordBotWsGateway,
+    @Optional() private readonly nowPlayingCache?: NowPlayingCacheService,
   ) {}
+
+  private syncNowPlaying(guildId: string, overridePosition?: number): void {
+    if (!this.nowPlayingCache) return;
+    const queue = this.queueManager.getQueue(guildId);
+    const player = this.lavalinkService.getPlayer(guildId);
+    const position =
+      typeof overridePosition === 'number'
+        ? overridePosition
+        : (player?.position ?? queue?.lastPlaybackPosition ?? 0);
+
+    void this.nowPlayingCache
+      .syncGuildState(guildId, queue, position)
+      .then((payload) => {
+        this.wsGateway.emitNowPlaying?.(guildId, payload);
+      })
+      .catch(() => undefined);
+  }
 
   onModuleInit(): void {
     const config = loadDiscordBotConfig();
@@ -137,11 +157,13 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
           status: 'playing',
         });
         this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+        this.syncNowPlaying(guildId, 0);
         return { enqueued: tracks.length - 1, nowPlaying: next };
       }
     }
 
     this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+    this.syncNowPlaying(guildId);
     return { enqueued: tracks.length, nowPlaying: queue.currentTrack };
   }
 
@@ -160,6 +182,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
         status: 'idle',
       });
       this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+      this.syncNowPlaying(guildId, 0);
       return null;
     }
 
@@ -172,6 +195,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       status: 'playing',
     });
     this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+    this.syncNowPlaying(guildId, 0);
     return nextTrack;
   }
 
@@ -194,6 +218,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       status: 'playing',
     });
     this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+    this.syncNowPlaying(guildId, 0);
     return previousTrack;
   }
 
@@ -207,6 +232,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       volume: queue?.volume || 100,
       status: 'paused',
     });
+    this.syncNowPlaying(guildId);
     return res;
   }
 
@@ -220,6 +246,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       volume: queue?.volume || 100,
       status: 'playing',
     });
+    this.syncNowPlaying(guildId);
     return res;
   }
 
@@ -234,6 +261,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       duration: queue?.currentTrack?.info.length || 0,
       isPaused: queue?.isPaused ?? false,
     });
+    this.syncNowPlaying(guildId, ms);
     return res;
   }
 
@@ -271,6 +299,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
       guildId,
       this.getEmptyQueuePayload(guildId),
     );
+    this.syncNowPlaying(guildId, 0);
   }
 
   async leave(guildId: string): Promise<void> {
@@ -291,6 +320,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
     const removed = queue.removeTrack(index);
     if (removed) {
       this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+      this.syncNowPlaying(guildId);
     }
     return removed;
   }
@@ -300,6 +330,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
     if (queue) {
       queue.clearQueue();
       this.wsGateway.emitQueueUpdated(guildId, this.getQueuePayload(guildId));
+      this.syncNowPlaying(guildId);
     }
   }
 
@@ -315,6 +346,7 @@ export class DiscordPlaybackService implements OnModuleInit, OnModuleDestroy {
           guildId,
           track: queue.currentTrack,
         });
+        this.syncNowPlaying(guildId, 0);
       }
     });
 

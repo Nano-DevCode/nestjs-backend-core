@@ -13,6 +13,10 @@ import * as crypto from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import { DiscordGuildService } from '../persistence/discord-guild.service';
 import { verifyReadOnlyOverlayToken } from '../overlay/overlay-token.util';
+import {
+  NowPlayingCacheService,
+  type NowPlayingPayload,
+} from '../overlay/now-playing-cache.service';
 
 interface WsAuthenticatedUser {
   id: string;
@@ -65,6 +69,7 @@ export class DiscordBotWsGateway
 
   constructor(
     @Optional() private readonly guildService?: DiscordGuildService,
+    @Optional() private readonly nowPlayingCache?: NowPlayingCacheService,
   ) {}
 
   private extractAndVerifyJwt(client: Socket): WsAuthenticatedUser | null {
@@ -216,18 +221,33 @@ export class DiscordBotWsGateway
       return { event: 'error', message: 'guildId requerido' };
     }
 
-    // 1. Permitir acceso de SOLO LECTURA si el socket presenta un overlayToken válido para este guildId exacto
-    const payloadOverlayToken =
-      typeof payload === 'object' ? payload?.overlayToken : undefined;
-    const verifiedFromPayload = verifyReadOnlyOverlayToken(
-      payloadOverlayToken,
-      guildId,
-    );
-    const overlayGuildIdFromConn =
-      (client.data as { overlayGuildId?: string } | undefined)?.overlayGuildId ||
-      this.extractOverlayGuildId(client, guildId);
+    // 1. Permitir acceso de SOLO LECTURA si el socket presenta un overlayToken revocable válido para este guildId exacto
+    const authObj = client.handshake?.auth as Record<string, unknown> | undefined;
+    const queryObj = client.handshake?.query as Record<string, unknown> | undefined;
+    const candidateOverlayToken =
+      (typeof payload === 'object' ? payload?.overlayToken : undefined) ||
+      (typeof authObj?.overlayToken === 'string' ? authObj.overlayToken : undefined) ||
+      (typeof queryObj?.overlayToken === 'string' ? queryObj.overlayToken : undefined);
 
-    if (verifiedFromPayload || overlayGuildIdFromConn === guildId) {
+    let isOverlayAuthorized = false;
+    if (candidateOverlayToken) {
+      if (this.nowPlayingCache) {
+        isOverlayAuthorized = await this.nowPlayingCache.verifyOverlayToken(
+          guildId,
+          candidateOverlayToken,
+        );
+      }
+      if (!isOverlayAuthorized) {
+        isOverlayAuthorized = Boolean(
+          verifyReadOnlyOverlayToken(candidateOverlayToken, guildId),
+        );
+      }
+    }
+
+    const overlayGuildIdFromConn =
+      (client.data as { overlayGuildId?: string } | undefined)?.overlayGuildId;
+
+    if (isOverlayAuthorized || overlayGuildIdFromConn === guildId) {
       void client.join(guildId);
       this.logger.log(
         `[DiscordBotWsGateway] Overlay OBS ${client.id} suscrito (solo lectura) a guild [${guildId}]`,
@@ -366,6 +386,11 @@ export class DiscordBotWsGateway
     } catch {
       // Ignorar
     }
+  }
+
+  emitNowPlaying(guildId: string, payload: NowPlayingPayload): void {
+    if (!this.server) return;
+    this.server.to(guildId).emit('discord:now-playing', payload);
   }
 
   emitTwitchTts(
