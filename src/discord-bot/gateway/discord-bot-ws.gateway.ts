@@ -12,6 +12,7 @@ import { Logger, Optional } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import { DiscordGuildService } from '../persistence/discord-guild.service';
+import { verifyReadOnlyOverlayToken } from '../overlay/overlay-token.util';
 
 interface WsAuthenticatedUser {
   id: string;
@@ -164,14 +165,40 @@ export class DiscordBotWsGateway
     }
   }
 
+  private extractOverlayGuildId(client: Socket, expectedGuildId?: string): string | null {
+    const handshake = client.handshake;
+    if (!handshake) return null;
+
+    const authObj = handshake.auth as Record<string, unknown> | undefined;
+    const queryObj = handshake.query as Record<string, unknown> | undefined;
+    const rawOverlayToken =
+      (typeof authObj?.overlayToken === 'string' && authObj.overlayToken) ||
+      (typeof queryObj?.overlayToken === 'string' && queryObj.overlayToken) ||
+      undefined;
+
+    const verified = verifyReadOnlyOverlayToken(rawOverlayToken, expectedGuildId);
+    return verified ? verified.guildId : null;
+  }
+
   handleConnection(client: Socket) {
     const user = this.extractAndVerifyJwt(client);
+    const overlayGuildId = !user ? this.extractOverlayGuildId(client) : null;
+
     if (user) {
       client.data = { ...(client.data || {}), user };
       void client.join(`user:${user.id}`);
+    } else if (overlayGuildId) {
+      client.data = { ...(client.data || {}), overlayGuildId };
     }
+
     this.logger.log(
-      `[DiscordBotWsGateway] Cliente conectado: ${client.id}${user ? ` (userId=${user.id})` : ''}`,
+      `[DiscordBotWsGateway] Cliente conectado: ${client.id}${
+        user
+          ? ` (userId=${user.id})`
+          : overlayGuildId
+            ? ` (overlay-readonly guildId=${overlayGuildId})`
+            : ''
+      }`,
     );
   }
 
@@ -182,13 +209,33 @@ export class DiscordBotWsGateway
   @SubscribeMessage('join-guild-room')
   async handleJoinGuildRoom(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { guildId: string } | string,
+    @MessageBody() payload: { guildId: string; overlayToken?: string } | string,
   ) {
     const guildId = typeof payload === 'string' ? payload : payload?.guildId;
     if (!guildId) {
       return { event: 'error', message: 'guildId requerido' };
     }
 
+    // 1. Permitir acceso de SOLO LECTURA si el socket presenta un overlayToken válido para este guildId exacto
+    const payloadOverlayToken =
+      typeof payload === 'object' ? payload?.overlayToken : undefined;
+    const verifiedFromPayload = verifyReadOnlyOverlayToken(
+      payloadOverlayToken,
+      guildId,
+    );
+    const overlayGuildIdFromConn =
+      (client.data as { overlayGuildId?: string } | undefined)?.overlayGuildId ||
+      this.extractOverlayGuildId(client, guildId);
+
+    if (verifiedFromPayload || overlayGuildIdFromConn === guildId) {
+      void client.join(guildId);
+      this.logger.log(
+        `[DiscordBotWsGateway] Overlay OBS ${client.id} suscrito (solo lectura) a guild [${guildId}]`,
+      );
+      return { event: 'joined', guildId, mode: 'overlay-readonly' };
+    }
+
+    // 2. Flujo normal multi-usuario con JWT
     const wsUser =
       (client.data as { user?: WsAuthenticatedUser } | undefined)?.user ||
       this.extractAndVerifyJwt(client);

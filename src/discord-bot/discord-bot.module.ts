@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DiscordBotController } from './controllers/discord-bot.controller';
+import { NowPlayingController } from './controllers/now-playing.controller';
 import { DiscordGateway } from './gateway/discord.gateway';
 import { DiscordBotWsGateway } from './gateway/discord-bot-ws.gateway';
 import { LavalinkService } from './audio/lavalink.service';
@@ -34,7 +35,11 @@ export class DiscordBotModule {
     return {
       module: DiscordBotModule,
       imports: [PrismaModule],
-      controllers: [DiscordBotController, TwitchController],
+      controllers: [
+        DiscordBotController,
+        NowPlayingController,
+        TwitchController,
+      ],
       providers: [
         DiscordGuildService,
         DiscordOAuthService,
