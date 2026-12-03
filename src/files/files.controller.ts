@@ -37,10 +37,37 @@ import {
   Public,
 } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import type { UserAuthContext } from '../auth/interfaces/auth.interface';
 import { FilesService } from './files.service';
 import { UploadFileDto } from './dto/upload-file.dto';
 import { FileResponseDto } from './dto/file-response.dto';
-import { MAX_FILE_SIZE } from './files.constants';
+import { MAX_FILE_SIZE, PUBLIC_BUCKET } from './files.constants';
+
+function sanitizeAttachmentFilename(rawKey: string): string {
+  return rawKey.replace(/["\r\n\\/]/g, '_');
+}
+
+function assertSafeStorageKey(rawKey: string): void {
+  if (
+    !rawKey ||
+    rawKey.includes('..') ||
+    rawKey.includes('/') ||
+    rawKey.includes('\\') ||
+    rawKey.includes('\0')
+  ) {
+    throw new BadRequestException('Clave de archivo inválida.');
+  }
+}
+
+function isDangerousInlineMime(contentType: string): boolean {
+  const lower = (contentType || '').toLowerCase();
+  return (
+    lower.includes('text/html') ||
+    lower.includes('image/svg') ||
+    lower.includes('javascript') ||
+    lower.includes('xml')
+  );
+}
 
 @ApiTags('Files')
 @ApiBearerAuth('bearer-jwt')
@@ -226,20 +253,25 @@ export class FilesController {
   @Public()
   @ApiOperation({
     summary:
-      'Transmite y visualiza un archivo público sin requerir autenticación',
+      'Transmite y visualiza un archivo público sin requerir autenticación (exclusivo bucket público)',
   })
   async getPublicFile(
     @Param('key') key: string,
-    @Query('bucket') bucket: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
+    assertSafeStorageKey(key);
     const { stream, contentType } = await this.filesService.getFileStream(
       key,
-      bucket,
+      PUBLIC_BUCKET,
     );
 
+    const safeName = sanitizeAttachmentFilename(key);
+    const disposition = isDangerousInlineMime(contentType)
+      ? 'attachment'
+      : 'inline';
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${key}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
 
     stream.pipe(res);
   }
@@ -255,14 +287,26 @@ export class FilesController {
     @Param('key') key: string,
     @Query('bucket') bucket: string | undefined,
     @Res() res: Response,
+    @CurrentUser() user?: UserAuthContext,
   ): Promise<void> {
+    assertSafeStorageKey(key);
+    const isAdmin = (user?.roles || []).some(
+      (r) => r.toLowerCase() === 'admin' || r.toLowerCase() === 'superadmin',
+    );
+    const effectiveBucket = isAdmin ? bucket : undefined;
+
     const { stream, contentType } = await this.filesService.getFileStream(
       key,
-      bucket,
+      effectiveBucket,
     );
 
+    const safeName = sanitizeAttachmentFilename(key);
+    const disposition = isDangerousInlineMime(contentType)
+      ? 'attachment'
+      : 'inline';
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${key}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
 
     stream.pipe(res);
   }
@@ -276,8 +320,13 @@ export class FilesController {
   getFileUrl(
     @Param('key') key: string,
     @Query('bucket') bucket?: string,
+    @CurrentUser() user?: UserAuthContext,
   ): { key: string; url: string } {
-    const url = this.filesService.getFileUrl(key, bucket);
+    assertSafeStorageKey(key);
+    const isAdmin = (user?.roles || []).some(
+      (r) => r.toLowerCase() === 'admin' || r.toLowerCase() === 'superadmin',
+    );
+    const url = this.filesService.getFileUrl(key, isAdmin ? bucket : undefined);
     return { key, url };
   }
 
@@ -292,14 +341,26 @@ export class FilesController {
     @Param('key') key: string,
     @Query('bucket') bucket: string | undefined,
     @Res() res: Response,
+    @CurrentUser() user?: UserAuthContext,
   ): Promise<void> {
+    assertSafeStorageKey(key);
+    const isAdmin = (user?.roles || []).some(
+      (r) => r.toLowerCase() === 'admin' || r.toLowerCase() === 'superadmin',
+    );
+    const effectiveBucket = isAdmin ? bucket : undefined;
+
     const { stream, contentType } = await this.filesService.getFileStream(
       key,
-      bucket,
+      effectiveBucket,
     );
 
+    const safeName = sanitizeAttachmentFilename(key);
+    const disposition = isDangerousInlineMime(contentType)
+      ? 'attachment'
+      : 'inline';
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${key}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
 
     stream.pipe(res);
   }

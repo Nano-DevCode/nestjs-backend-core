@@ -63,6 +63,7 @@ export class TwoFactorController {
   }
 
   @Post('generate')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseGuards(AuthGuard('jwt'))
   @ApiBearerAuth('bearer-jwt')
   @ApiCookieAuth('cookie-jwt')
@@ -80,6 +81,7 @@ export class TwoFactorController {
   }
 
   @Post('turn-on')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseGuards(AuthGuard('jwt'))
   @ApiBearerAuth('bearer-jwt')
   @ApiCookieAuth('cookie-jwt')
@@ -105,6 +107,7 @@ export class TwoFactorController {
   }
 
   @Post('turn-off')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseGuards(AuthGuard('jwt'))
   @ApiBearerAuth('bearer-jwt')
   @ApiCookieAuth('cookie-jwt')

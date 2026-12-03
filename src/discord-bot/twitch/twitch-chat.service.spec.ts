@@ -17,7 +17,7 @@ describe('TwitchChatService & TwitchRateLimiterService', () => {
     removeTrack: jest.Mock;
   };
   let queueManagerMock: { getQueue: jest.Mock };
-  let wsGatewayMock: { emitQueueUpdated: jest.Mock };
+  let wsGatewayMock: { emitQueueUpdated: jest.Mock; emitTwitchTts: jest.Mock };
   let chatClientMock: {
     connect: jest.Mock;
     quit: jest.Mock;

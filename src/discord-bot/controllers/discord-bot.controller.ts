@@ -342,12 +342,19 @@ export class DiscordBotController {
       Boolean(req?.headers?.accept?.includes('text/html'));
 
     if (res && acceptsHtml) {
+      const firstFrontendOrigin = (process.env.FRONTEND_URL || '')
+        .split(',')
+        .map((u) => u.trim())
+        .find(Boolean);
       const frontendBase = (
-        process.env.FRONTEND_URL ||
+        firstFrontendOrigin ||
         process.env.APP_URL ||
         'https://sistema.nano-service.com'
       ).replace(/\/$/, '');
-      const redirectUrl = `${frontendBase}${redirectPath}?discord_linked=true&discord_user=${encodeURIComponent(syncResult.discordUser.username)}&linked_count=${syncResult.linkedGuilds.length}`;
+      const safePath = /^\/(?!\/)[^\r\n\\@]*$/.test(redirectPath)
+        ? redirectPath
+        : '/admin/discord-bot';
+      const redirectUrl = `${frontendBase}${safePath}?discord_linked=true&discord_user=${encodeURIComponent(syncResult.discordUser.username)}&linked_count=${syncResult.linkedGuilds.length}`;
       return res.redirect(redirectUrl);
     }
 

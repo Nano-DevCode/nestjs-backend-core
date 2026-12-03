@@ -8,6 +8,10 @@ import { AuthGuard } from '@nestjs/passport';
 import { FeatureFlagsService } from '../../features/feature-flags.service';
 import { FeatureFlagKey } from '../../features/constants/feature-flags.constant';
 import { FacebookStrategy } from '../strategies/facebook.strategy';
+import {
+  createSignedOAuthState,
+  isAllowedMobileRedirectUri,
+} from '../utils/oauth-state.util';
 
 @Injectable()
 export class FacebookOAuthGuard extends AuthGuard('facebook') {
@@ -35,20 +39,16 @@ export class FacebookOAuthGuard extends AuthGuard('facebook') {
 
     const effectiveRedirectUri = redirectUri || webOrigin;
     const effectivePlatform =
-      platform ||
-      (redirectUri && !redirectUri.startsWith('http') ? 'mobile' : 'web');
+      platform === 'mobile' || isAllowedMobileRedirectUri(redirectUri)
+        ? 'mobile'
+        : 'web';
 
-    const baseOptions: Record<string, unknown> = {};
-
-    if (effectiveRedirectUri || platform) {
-      const stateData = {
+    const baseOptions: Record<string, unknown> = {
+      state: createSignedOAuthState({
         redirectUri: effectiveRedirectUri,
         platform: effectivePlatform,
-      };
-      baseOptions['state'] = Buffer.from(JSON.stringify(stateData)).toString(
-        'base64url',
-      );
-    }
+      }),
+    };
 
     return baseOptions;
   }

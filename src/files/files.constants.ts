@@ -11,5 +11,6 @@ export const SUPPORTED_IMAGE_MIMETYPES = [
 ];
 
 export const DEFAULT_BUCKET = process.env['S3_BUCKET'] || 'sistema-files';
+export const PUBLIC_BUCKET = process.env['S3_PUBLIC_BUCKET'] || 'sistema-public';
 
 export const IMAGE_PROCESSING_QUEUE = 'image-processing-queue';

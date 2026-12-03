@@ -16,6 +16,8 @@ import {
   ApiBearerAuth,
 } from '../common/scalar/scalar.decorators';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { UserAuthContext } from '../auth/interfaces/auth.interface';
 import { NotificationsService } from './notifications.service';
@@ -28,7 +30,7 @@ import type { Observable } from 'rxjs';
 @ApiTags('Notifications')
 @ApiBearerAuth('bearer-jwt')
 @Controller('notifications')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
@@ -86,6 +88,7 @@ export class NotificationsController {
   }
 
   @Post()
+  @Roles('admin', 'superadmin')
   @ApiOperation({
     summary:
       'Crea y despacha una notificación en tiempo real a un usuario específico (por userId o email)',
@@ -99,6 +102,7 @@ export class NotificationsController {
   }
 
   @Post('send')
+  @Roles('admin', 'superadmin')
   @ApiOperation({
     summary:
       'Envía y despacha una notificación en tiempo real a un usuario específico (por userId o email)',

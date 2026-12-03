@@ -4,7 +4,7 @@ import { Job } from 'bullmq';
 import * as crypto from 'crypto';
 import { WEBHOOKS_QUEUE } from '../webhooks.constants';
 import type { WebhookJobData } from '../webhooks.interfaces';
-import { assertSafeWebhookUrl } from '../utils/webhook-url-validator.util';
+import { assertSafeWebhookUrlResolved } from '../utils/webhook-url-validator.util';
 
 @Processor(WEBHOOKS_QUEUE)
 export class WebhooksProcessor extends WorkerHost {
@@ -18,7 +18,7 @@ export class WebhooksProcessor extends WorkerHost {
     >,
   ): Promise<{ statusCode: number; durationMs: number }> {
     const { targetUrl, secret, event, deliveryId, payload } = job.data;
-    assertSafeWebhookUrl(targetUrl);
+    await assertSafeWebhookUrlResolved(targetUrl);
     const bodyJson = JSON.stringify(payload);
 
     // Firma HMAC-SHA256 estándar de la industria

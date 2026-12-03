@@ -70,14 +70,29 @@ export class DiscordOAuthService {
     }
     const baseAppUrl = (
       process.env.APP_URL ||
-      process.env.FRONTEND_URL ||
+      (process.env.FRONTEND_URL || '').split(',')[0] ||
       'https://sistema.nano-service.com'
-    ).replace(/\/$/, '');
+    )
+      .trim()
+      .replace(/\/$/, '');
     return `${baseAppUrl}/api/v1/discord/oauth/callback`;
   }
 
+  private sanitizeRelativePath(rawPath?: string): string {
+    if (!rawPath || typeof rawPath !== 'string') return '/admin/discord-bot';
+    const trimmed = rawPath.trim();
+    if (!/^\/(?!\/)[^\r\n\\@]*$/.test(trimmed)) {
+      return '/admin/discord-bot';
+    }
+    return trimmed;
+  }
+
   private getStateSecret(): string {
-    return process.env.JWT_SECRET || 'super_secret_jwt_key';
+    const secret = process.env.JWT_SECRET;
+    if (!secret && process.env.NODE_ENV === 'production') {
+      throw new Error('FATAL: JWT_SECRET no está configurado en producción.');
+    }
+    return secret || 'super_secret_jwt_key';
   }
 
   /**
@@ -86,7 +101,7 @@ export class DiscordOAuthService {
   createSignedState(userId: string, redirectPath = '/admin/discord-bot'): string {
     const payload = JSON.stringify({
       userId,
-      redirectPath,
+      redirectPath: this.sanitizeRelativePath(redirectPath),
       exp: Date.now() + 15 * 60 * 1000, // 15 minutos
     });
     const encoded = Buffer.from(payload, 'utf8').toString('base64url');
@@ -137,7 +152,7 @@ export class DiscordOAuthService {
 
       return {
         userId: parsed.userId,
-        redirectPath: parsed.redirectPath || '/admin/discord-bot',
+        redirectPath: this.sanitizeRelativePath(parsed.redirectPath),
       };
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;

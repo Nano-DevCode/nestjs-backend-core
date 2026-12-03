@@ -3,6 +3,8 @@ import { FeatureFlagsService } from './feature-flags.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/auth.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import type { UserAuthContext } from '../auth/interfaces/auth.interface';
 import { IsOptional, IsBoolean, IsString } from 'class-validator';
 import type { FeatureFlagRules } from './interfaces/feature-flags.interface';
 import { FeatureFlagKey } from './constants/feature-flags.constant';
@@ -75,14 +77,24 @@ export class FeatureFlagsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('bearer-jwt')
   @ApiOperation({
-    summary: 'Lista el catálogo completo de banderas del sistema',
+    summary: 'Lista el catálogo de banderas del sistema (reglas internas visibles solo a administradores)',
   })
   @ApiResponse({
     status: 200,
-    description: 'Lista completa de banderas con sus reglas y descripciones',
+    description: 'Lista de banderas del sistema',
   })
-  async getAllFlags() {
-    return this.featureFlagsService.getAllFlags();
+  async getAllFlags(@CurrentUser() user?: UserAuthContext) {
+    const flags = await this.featureFlagsService.getAllFlags();
+    const isAdmin = (user?.roles || []).some(
+      (r) => r.toLowerCase() === 'admin' || r.toLowerCase() === 'superadmin',
+    );
+    if (!user || isAdmin) {
+      return flags;
+    }
+    return flags.map((flag) => ({
+      key: flag.key,
+      isEnabled: flag.isEnabled,
+    }));
   }
 
   /**

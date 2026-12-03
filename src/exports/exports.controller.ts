@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -13,6 +14,7 @@ import { ExportsService } from './exports.service';
 import { CreateExportRequestDto } from './dto/create-export-request.dto';
 import type { ExportStatusRecord } from './exports.interfaces';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { UserAuthContext } from '../auth/interfaces/auth.interface';
 import {
@@ -22,9 +24,23 @@ import {
   ApiTags,
 } from '../common/scalar/scalar.decorators';
 
+const ADMIN_ONLY_DATASETS = new Set([
+  'users',
+  'usuarios',
+  'audit_logs',
+  'audit',
+  'system_logs',
+  'logs',
+]);
+
+function isAdminUser(user?: UserAuthContext): boolean {
+  const roles = (user?.roles || []).map((r) => r.toLowerCase());
+  return roles.includes('admin') || roles.includes('superadmin');
+}
+
 @ApiTags('Data Exports')
 @ApiBearerAuth('bearer-jwt')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('exports')
 export class ExportsController {
   constructor(private readonly exportsService: ExportsService) {}
@@ -43,6 +59,16 @@ export class ExportsController {
     @CurrentUser() user: UserAuthContext,
     @Body() dto: CreateExportRequestDto,
   ): Promise<{ exportId: string; status: string; queueJobId?: string }> {
+    const requestedDataset = (dto.datasetType || 'custom').trim().toLowerCase();
+    if (
+      (requestedDataset !== 'custom' || ADMIN_ONLY_DATASETS.has(requestedDataset)) &&
+      !isAdminUser(user)
+    ) {
+      throw new ForbiddenException(
+        'Solo administradores pueden exportar catálogos del sistema o registros de auditoría.',
+      );
+    }
+
     return this.exportsService.requestExport(user.id, dto);
   }
 
@@ -56,11 +82,17 @@ export class ExportsController {
   })
   async getStatus(
     @Param('exportId') exportId: string,
+    @CurrentUser() user?: UserAuthContext,
   ): Promise<ExportStatusRecord> {
     const status = await this.exportsService.getExportStatus(exportId);
     if (!status) {
       throw new NotFoundException(
         `Exportación con ID '${exportId}' no encontrada o ya ha expirado`,
+      );
+    }
+    if (user && status.userId !== user.id && !isAdminUser(user)) {
+      throw new ForbiddenException(
+        'No tienes permiso para consultar esta exportación.',
       );
     }
     return status;

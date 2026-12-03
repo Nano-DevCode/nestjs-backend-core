@@ -11,6 +11,11 @@ import { AuthTokenService, AUTH_COOKIE_OPTIONS } from './auth-token.service';
 import { TwoFactorService } from '../two-factor/two-factor.service';
 import type { OAuthUserProfile } from './interfaces/oauth-user-profile.interface';
 import {
+  verifySignedOAuthState,
+  isAllowedMobileRedirectUri,
+  resolveAllowedWebRedirectOrigin,
+} from './utils/oauth-state.util';
+import {
   userAuthSelect,
   type UserAuthContext,
   type UserAuthPayload,
@@ -58,37 +63,23 @@ export class SocialAuthService {
     let mobileRedirectUri: string | null = null;
 
     if (req?.query?.['state'] && typeof req.query['state'] === 'string') {
-      try {
-        const decoded = JSON.parse(
-          Buffer.from(req.query['state'], 'base64url').toString('utf8'),
-        );
+      const verifiedState = verifySignedOAuthState(req.query['state']);
+      if (verifiedState) {
         if (
-          decoded?.platform === 'mobile' ||
-          (decoded?.redirectUri &&
-            typeof decoded.redirectUri === 'string' &&
-            !decoded.redirectUri.startsWith('http'))
+          verifiedState.platform === 'mobile' &&
+          isAllowedMobileRedirectUri(verifiedState.redirectUri)
         ) {
-          mobileRedirectUri = decoded.redirectUri;
-        } else if (
-          decoded?.redirectUri &&
-          typeof decoded.redirectUri === 'string' &&
-          decoded.redirectUri.startsWith('http')
-        ) {
-          const cleanUrl = decoded.redirectUri.trim().replace(/\/+$/, '');
-          const isLocalhostUrl =
-            cleanUrl.includes('localhost') || cleanUrl.includes('127.0.0.1');
-          const isAllowed =
-            (!isLocalhostUrl &&
-              configuredOrigins.some((origin) =>
-                cleanUrl.startsWith(origin),
-              )) ||
-            (isDev && isLocalhostUrl);
-          if (isAllowed) {
-            targetFrontendUrl = cleanUrl;
+          mobileRedirectUri = verifiedState.redirectUri!.trim();
+        } else if (verifiedState.redirectUri) {
+          const allowedOrigin = resolveAllowedWebRedirectOrigin(
+            verifiedState.redirectUri,
+            configuredOrigins,
+            isDev,
+          );
+          if (allowedOrigin) {
+            targetFrontendUrl = allowedOrigin;
           }
         }
-      } catch {
-        // Ignorar si el state no es un JSON base64url
       }
     }
 
