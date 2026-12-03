@@ -267,6 +267,8 @@ async function bootstrap() {
       'Accept',
       'X-Requested-With',
       'X-API-Key',
+      'X-Overlay-Token',
+      'x-overlay-token',
     ],
     exposedHeaders: [
       'X-Idempotency-Key',

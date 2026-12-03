@@ -209,21 +209,32 @@ export class NowPlayingController {
   ): Promise<NowPlayingPayload> {
     const headerOverlayToken = req.headers?.['x-overlay-token'];
     const overlayToken =
-      queryToken ||
-      (typeof headerOverlayToken === 'string' ? headerOverlayToken : undefined);
+      (typeof queryToken === 'string' && queryToken.trim()
+        ? queryToken.trim()
+        : undefined) ||
+      (typeof headerOverlayToken === 'string' && headerOverlayToken.trim()
+        ? headerOverlayToken.trim()
+        : undefined);
 
-    // 1. Verificar si llega un token revocable de solo lectura válido para este guildId exacto
-    const isValidOverlay = await this.nowPlayingCache.verifyOverlayToken(
-      guildId,
-      overlayToken,
-    );
-
-    if (!isValidOverlay) {
-      // 2. Caso contrario, exigir JWT válido + verificación de pertenencia multi-usuario
+    // Dos vías exclusivas de autorización:
+    if (overlayToken) {
+      // Vía A: Acceso público de solo lectura con token de overlay (?token=np_... o X-Overlay-Token)
+      // Valida el hash SHA-256 en Redis para este guildId exacto sin exigir cookies ni req.user
+      const isValidOverlay = await this.nowPlayingCache.verifyOverlayToken(
+        guildId,
+        overlayToken,
+      );
+      if (!isValidOverlay) {
+        throw new UnauthorizedException(
+          'Token de overlay inválido o revocado para este servidor.',
+        );
+      }
+    } else {
+      // Vía B: Sin token de overlay -> exige sesión JWT activa y permisos sobre este servidor
       const jwtUser = this.extractVerifiedJwtUser(req);
       if (!jwtUser) {
         throw new UnauthorizedException(
-          'Se requiere autenticación JWT o un token válido de overlay de solo lectura.',
+          'Se requiere sesión JWT activa o un parámetro ?token= válido de overlay.',
         );
       }
 

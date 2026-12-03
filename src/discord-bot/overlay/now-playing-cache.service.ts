@@ -34,7 +34,12 @@ export interface NowPlayingPayload {
 
 const NOW_PLAYING_KEY_PREFIX = 'discord:now-playing:';
 const OVERLAY_TOKEN_KEY_PREFIX = 'discord:overlay-token:';
+const OVERLAY_TOKEN_HASH_KEY_PREFIX = 'discord:overlay-token-hash:';
 const NOW_PLAYING_TTL_SECONDS = 3600; // 1 hora
+
+function hashOverlayToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
 
 /**
  * Evita exponer correos electrónicos completos (ej. admin@sistema.com) en el
@@ -56,6 +61,7 @@ export class NowPlayingCacheService {
   private readonly logger = new Logger(NowPlayingCacheService.name);
   private readonly memoryStateCache = new Map<string, NowPlayingPayload>();
   private readonly memoryTokenCache = new Map<string, string>();
+  private readonly memoryTokenHashCache = new Map<string, string>();
 
   constructor(
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
@@ -273,15 +279,21 @@ export class NowPlayingCacheService {
   }
 
   /**
-   * Genera un nuevo token de solo lectura e invalida inmediatamente el anterior.
+   * Genera un nuevo token de solo lectura, guarda su hash SHA-256 en Redis
+   * e invalida inmediatamente cualquier token anterior.
    */
   async rotateOverlayToken(guildId: string): Promise<string> {
     const newToken = this.generateSecureToken();
+    const tokenHash = hashOverlayToken(newToken);
     const redisKey = `${OVERLAY_TOKEN_KEY_PREFIX}${guildId}`;
+    const redisHashKey = `${OVERLAY_TOKEN_HASH_KEY_PREFIX}${guildId}`;
+
     this.memoryTokenCache.set(guildId, newToken);
+    this.memoryTokenHashCache.set(guildId, tokenHash);
 
     if (this.redis) {
       try {
+        await this.redis.set(redisHashKey, tokenHash);
         await this.redis.set(redisKey, newToken);
       } catch (err: unknown) {
         this.logger.warn(
@@ -301,11 +313,13 @@ export class NowPlayingCacheService {
    */
   async revokeOverlayToken(guildId: string): Promise<void> {
     const redisKey = `${OVERLAY_TOKEN_KEY_PREFIX}${guildId}`;
+    const redisHashKey = `${OVERLAY_TOKEN_HASH_KEY_PREFIX}${guildId}`;
     this.memoryTokenCache.delete(guildId);
+    this.memoryTokenHashCache.delete(guildId);
 
     if (this.redis) {
       try {
-        await this.redis.del(redisKey);
+        await this.redis.del(redisHashKey, redisKey);
       } catch {
         // Ignorar fallo de Redis
       }
@@ -313,8 +327,8 @@ export class NowPlayingCacheService {
   }
 
   /**
-   * Valida en tiempo constante que `candidateToken` coincida con el token revocable
-   * activo en Redis para ese `guildId` exacto.
+   * Valida en tiempo constante el hash SHA-256 de `candidateToken` contra el hash
+   * activo almacenado en Redis para ese `guildId` exacto (sin requerir sesión JWT).
    */
   async verifyOverlayToken(
     guildId: string,
@@ -324,26 +338,46 @@ export class NowPlayingCacheService {
     const trimmed = candidateToken.trim();
     if (!trimmed) return false;
 
-    let activeToken: string | null = null;
+    const candidateHash = hashOverlayToken(trimmed);
+    let storedHash: string | null = null;
 
     if (this.redis) {
       try {
-        activeToken = await this.redis.get(
-          `${OVERLAY_TOKEN_KEY_PREFIX}${guildId}`,
+        storedHash = await this.redis.get(
+          `${OVERLAY_TOKEN_HASH_KEY_PREFIX}${guildId}`,
         );
+        // Retrocompatibilidad transparente si existía un token legacy sin hash en Redis
+        if (!storedHash) {
+          const legacyToken = await this.redis.get(
+            `${OVERLAY_TOKEN_KEY_PREFIX}${guildId}`,
+          );
+          if (legacyToken) {
+            storedHash = hashOverlayToken(legacyToken);
+            await this.redis
+              .set(`${OVERLAY_TOKEN_HASH_KEY_PREFIX}${guildId}`, storedHash)
+              .catch(() => undefined);
+          }
+        }
       } catch {
         // Fallback a memoria
       }
     }
 
-    if (!activeToken) {
-      activeToken = this.memoryTokenCache.get(guildId) ?? null;
+    if (!storedHash) {
+      storedHash = this.memoryTokenHashCache.get(guildId) ?? null;
+      if (!storedHash) {
+        const memLegacy = this.memoryTokenCache.get(guildId);
+        if (memLegacy) {
+          storedHash = hashOverlayToken(memLegacy);
+          this.memoryTokenHashCache.set(guildId, storedHash);
+        }
+      }
     }
 
-    if (!activeToken) return false;
+    if (!storedHash) return false;
 
-    const a = Buffer.from(trimmed);
-    const b = Buffer.from(activeToken);
+    const a = Buffer.from(candidateHash, 'utf8');
+    const b = Buffer.from(storedHash, 'utf8');
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 }
