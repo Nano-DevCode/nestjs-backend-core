@@ -36,6 +36,21 @@ const NOW_PLAYING_KEY_PREFIX = 'discord:now-playing:';
 const OVERLAY_TOKEN_KEY_PREFIX = 'discord:overlay-token:';
 const NOW_PLAYING_TTL_SECONDS = 3600; // 1 hora
 
+/**
+ * Evita exponer correos electrónicos completos (ej. admin@sistema.com) en el
+ * overlay público de OBS, conservando únicamente el alias antes del '@'.
+ */
+function sanitizeRequesterName(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('@')) {
+    const beforeAt = trimmed.split('@')[0]?.trim();
+    return beforeAt || null;
+  }
+  return trimmed;
+}
+
 @Injectable()
 export class NowPlayingCacheService {
   private readonly logger = new Logger(NowPlayingCacheService.name);
@@ -141,7 +156,7 @@ export class NowPlayingCacheService {
       elapsed,
       startedAt,
       thumbnail: track.info.artworkUrl || null,
-      requester: track.requester?.username || null,
+      requester: sanitizeRequesterName(track.requester?.username),
       uri: track.info.uri || null,
       source,
       sourceName: source,
@@ -207,10 +222,12 @@ export class NowPlayingCacheService {
     if (!cached) return null;
 
     // Recalcular elapsed en vivo desde startedAt si está reproduciendo
+    const safeRequester = sanitizeRequesterName(cached.requester);
     if (cached.isPlaying && !cached.isPaused && cached.startedAt) {
       const liveElapsed = Math.max(0, Date.now() - cached.startedAt);
       return {
         ...cached,
+        requester: safeRequester,
         elapsed:
           cached.duration > 0
             ? Math.min(liveElapsed, cached.duration)
@@ -218,7 +235,10 @@ export class NowPlayingCacheService {
       };
     }
 
-    return cached;
+    return {
+      ...cached,
+      requester: safeRequester,
+    };
   }
 
   // ============================================================================
